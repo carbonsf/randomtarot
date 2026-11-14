@@ -251,14 +251,23 @@ function haptic(ms) {
   }
 }
 
-function preloadImage(url) {
+// Resolves true once the image is ready, false if it failed — or, when a
+// deadline is given, if it had not arrived by then. It never rejects and,
+// with a deadline, never hangs: an image request that stalls is the same
+// trap as the entropy fetch was (see fetchWithDeadline), and left the card
+// dark with the draw gate held.
+function preloadImage(url, deadlineMs) {
   return new Promise((resolve) => {
     const img = new Image();
-    img.onload = () => resolve();
-    img.onerror = () => resolve(); // don't block reveal on a load failure
+    let timer = null;
+    const done = (ok) => { if (timer) clearTimeout(timer); resolve(ok); };
+    img.onload = () => done(true);
+    img.onerror = () => done(false);
+    if (deadlineMs) timer = setTimeout(() => done(false), deadlineMs);
     img.src = url;
   });
 }
+const CARD_IMAGE_DEADLINE_MS = 8000;
 
 // Small promise-based delay used by the zoom crossfade. (Previously this
 // was referenced but never defined, so every crossfade threw a
@@ -475,7 +484,17 @@ async function drawCard(imgEl, event) {
   // can't perturb the deck pick (which already happened). See rollReversal.
   const reversal = await rollReversal(event);
 
-  await preloadImage(chosenUrl);
+  // If the card's picture cannot be had — the request failed, or stalled
+  // past the deadline — the draw has not happened. The card goes back in
+  // the deck and the throw hands control to newPage, which lifts the dim
+  // and reopens the gate, so the tap can simply be made again. (Before,
+  // a stall held the card dark indefinitely and a failure "drew" a broken
+  // image.) On a working connection this branch is never taken.
+  const pictureReady = await preloadImage(chosenUrl, CARD_IMAGE_DEADLINE_MS);
+  if (!pictureReady) {
+    deck.push(cardIdx);
+    throw new Error("card image unavailable: " + chosenUrl);
+  }
 
   // Honor a minimum hold so the transition has rhythm even on cache hits.
   const remaining = holdUntil - performance.now();
@@ -508,12 +527,40 @@ async function drawCard(imgEl, event) {
     } else {
       // Reversal: hold the input gate through the 500ms beat and the
       // full glitch sequence so taps during the breakdown are ignored.
+      // This runs detached from newPage, so its try/catch cannot see it.
+      // If the glitch throws part-way (it builds canvases, which a phone
+      // under memory pressure can refuse), the card is landed reversed
+      // without the theatre, and the gate comes back up regardless.
       setTimeout(async () => {
-        await playGlitchSequence(imgEl);
-        drawing = false;
+        try {
+          await playGlitchSequence(imgEl);
+        } catch (_e) {
+          landReversedPlainly(imgEl);
+        } finally {
+          drawing = false;
+        }
       }, REVERSAL_DELAY_MS);
     }
   });
+}
+
+// The reversal's fallback landing: whatever state a failed glitch left
+// behind is swept, and the card is put in the pose a completed glitch
+// ends in. Each sweep is guarded on its own — this is the path taken when
+// something has already gone wrong.
+function landReversedPlainly(imgEl) {
+  try { clearGlitchOverlays(); } catch (_e) { /* keep going */ }
+  try { clearGlitchTimers(); }  catch (_e) { /* keep going */ }
+  try { clearHostInline(imgEl); } catch (_e) { /* keep going */ }
+  imgEl.classList.remove("crawling");
+  // Same order as the glitch's own hand-off: take the pose while
+  // transitions are still suppressed, commit it, then release them.
+  imgEl.classList.add("glitching");
+  imgEl.classList.add("reversed");
+  imgEl.style.transform = "";
+  imgEl.style.filter = "";
+  void imgEl.offsetHeight;
+  imgEl.classList.remove("glitching");
 }
 
 // "Set down": face-up card drifts down + fades out, then is replaced by
@@ -1809,7 +1856,16 @@ function switchToDeck(target, warpStyle) {
 
   haptic(14);
   const warp = (warpStyle === "whirlpool") ? playWhirlpoolWarp : playRealityWarp;
-  warp(imgEl, fromUrl, toUrl).then(() => {
+  warp(imgEl, fromUrl, toUrl).catch(() => {
+    // The warp failed outright. The deck has already changed, so put the
+    // right picture up plainly and sweep anything the warp left behind.
+    imgEl.src = toUrl;
+    imgEl.style.transform = "";
+    imgEl.style.opacity = "";
+    imgEl.style.transition = "";
+    imgEl.style.willChange = "";
+    document.querySelectorAll(".warp-ghost").forEach((g) => g.remove());
+  }).then(() => {
     deckSwitching = false;
     // Kick off background preload of the now-inactive deck's assets so a
     // toggle back is instant.
@@ -1884,7 +1940,7 @@ function playWhirlpoolWarp(imgEl, fromUrl, toUrl) {
     // instead darkens into the vortex via opacity against the black field.
     imgEl.style.willChange = "transform, opacity";
 
-    function frame(now) {
+    function step(now) {
       if (!start) start = now;
       const t = Math.min(1, (now - start) / DUR);
 
@@ -1951,6 +2007,22 @@ function playWhirlpoolWarp(imgEl, fromUrl, toUrl) {
       imgEl.style.transition = "";
       imgEl.style.willChange = "";
       resolve();
+    }
+    // step() is the warp; frame() is what the browser calls. A throw in
+    // a frame used to end the animation without ever resolving, which left
+    // deckSwitching set and the card wherever the vortex had it.
+    function frame(now) {
+      try {
+        step(now);
+      } catch (_e) {
+        if (!swapped) { swapped = true; imgEl.src = toUrl; }
+        imgEl.style.transform = "";
+        imgEl.style.opacity = "";
+        void imgEl.offsetHeight;
+        imgEl.style.transition = "";
+        imgEl.style.willChange = "";
+        resolve();
+      }
     }
     requestAnimationFrame(frame);
   });
@@ -2029,7 +2101,7 @@ function playRealityWarp(imgEl, fromUrl, toUrl) {
       return u * u * (3 - 2 * u);
     }
 
-    function frame(now) {
+    function step(now) {
       if (!start) start = now;
       const t = Math.min(1, (now - start) / DUR);
       const env = Math.sin(Math.PI * t);              // distortion amplitude 0→1→0
@@ -2090,6 +2162,21 @@ function playRealityWarp(imgEl, fromUrl, toUrl) {
     }
     // Let the solid leaving-reality ghosts paint for one frame, THEN hide
     // the real image (seamless handoff — no blank gap) and begin the warp.
+    // As in the whirlpool: step() is the warp, frame() guards it, so a
+    // throw lands the target card plainly instead of stranding the switch.
+    function frame(now) {
+      try {
+        step(now);
+      } catch (_e) {
+        if (!swapped) { swapped = true; imgEl.src = toUrl; }
+        imgEl.style.opacity = "1";
+        imgEl.style.transform = "";
+        imgEl.style.transition = "";
+        for (const g of fromGhosts) if (g.parentNode) g.remove();
+        for (const g of toGhosts) if (g.parentNode) g.remove();
+        resolve();
+      }
+    }
     requestAnimationFrame(() => {
       imgEl.style.opacity = "0";
       requestAnimationFrame(frame);

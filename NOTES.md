@@ -336,3 +336,29 @@ the success path will eventually be left set, and the failure is always
 
 Worth checking for elsewhere: every `await` on the network inside a path
 that has already raised a busy flag.
+
+### Hardening pass: five places state could be stranded (tag PREFIXWORKING is the version before)
+
+An audit for "set on the way in, cleared only on success". None of these
+changes what the app does when things work; each only decides what
+happens when something fails. Every one was tested by injecting the fault.
+
+1. **Card image.** `preloadImage` takes a deadline (8s) and reports
+   success. If the picture fails or stalls, the card goes back in the deck
+   and the draw is abandoned cleanly, so the tap can be repeated. Before: a
+   stall held the card dark, a failure "drew" a broken image.
+2. **Reversal glitch.** It runs in a detached timer, outside newPage's
+   try/catch. A throw now lands the card reversed without the theatre
+   (`landReversedPlainly`) and the gate reopens either way.
+3. **Grid opening.** If `openGrid` throws mid-build the half-built grid is
+   discarded (`abandonGrid`) and the reading gets its words back. And if
+   the arrival chain breaks after the grid is on screen, a backstop 4s
+   later stands the grid up; normally it finds the grid idle and does
+   nothing.
+4. **Grid frame loop.** The next frame is requested even if `tick` throws.
+5. **Deck-switch warps.** Each warp's frame function is guarded and lands
+   the target card plainly on a throw; a failure during setup is caught at
+   the call site. `deckSwitching` always clears.
+
+Not done, by choice: deadlines on the share builders' fetch and font
+waits, and ignoring deck gestures mid-draw (items 6 and 7 of the audit).

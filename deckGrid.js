@@ -267,11 +267,38 @@ img.muted.dg-charging{animation:dgCharge 900ms ease-in-out infinite}
     // stays exactly where it is, so the grid can take it over from this frame.
     ov.classList.add("dg-sink");
     setTimeout(() => {
-      openGrid(img);
-      // Under the (opaque) grid, put the reading screen away as usual.
-      closeInfoOverlay();
+      // openGrid records the grid as open long before it is on screen. If
+      // it throws in between, the reading must not be left with its words
+      // sunk and a phantom grid blocking every later hold: the half-built
+      // grid is discarded, the overlay stays, and the words come back.
+      try {
+        openGrid(img);
+        // Under the (opaque) grid, put the reading screen away as usual.
+        closeInfoOverlay();
+      } catch (_e) {
+        abandonGrid();
+      }
       ov.classList.remove("dg-sink");
     }, SINK_MS);
+  }
+
+  // Discard a grid that never finished opening. Deliberately not
+  // destroyGrid(): that assumes a complete grid, and this one may be
+  // missing any of its parts.
+  function abandonGrid() {
+    const g = grid;
+    grid = null;
+    if (g) {
+      try { cancelAnimationFrame(g.raf); } catch (_e) { /* not started */ }
+      try { (g.timers || []).forEach(clearTimeout); } catch (_e) { /* none */ }
+      try {
+        if (g.hold) { clearTimeout(g.hold.charge); clearTimeout(g.hold.commit); }
+        window.removeEventListener("resize", g.onResize);
+        window.removeEventListener("keydown", g.onKey, true);
+      } catch (_e) { /* never wired */ }
+    }
+    const stray = document.getElementById("deck-grid");
+    if (stray) stray.remove();
   }
 
   // --- The grid ---------------------------------------------------------
@@ -391,9 +418,34 @@ img.muted.dg-charging{animation:dgCharge 900ms ease-in-out infinite}
 
     g.raf = requestAnimationFrame(function loop(now) {
       if (grid !== g) return;
-      tick(g, now);
+      // The next frame is requested whether or not this one succeeds. It
+      // used to be requested only after tick() returned, so a single throw
+      // ended the water, the sweep and the scroll throw for good.
+      try { tick(g, now); } catch (_e) { /* skip this frame, keep the loop */ }
       g.raf = requestAnimationFrame(loop);
     });
+
+    // FIX 3b. The arrival is a chain of frame and timer callbacks, and the
+    // grid only becomes usable ("idle") at the end of it. If a link fails,
+    // nothing else would ever end the arrival — a dim card on black, taps
+    // ignored. So, well after the arrival should be over, anything still
+    // arriving is simply stood up. In the ordinary case this finds the
+    // grid already idle and does nothing.
+    const standUp = () => {
+      if (grid !== g || g.mode !== "arrive") return;
+      if (document.hidden) { later(4000, standUp); return; }   // paused, not stuck
+      g.flyFull = false;
+      scrim.style.opacity = "0";
+      backdrop.style.opacity = "0";
+      root.classList.add("dg-in");
+      fly.classList.remove("dg-live");
+      const t = g.tiles[fromKey];
+      if (t) t.btn.classList.remove("dg-hidden");
+      g.mode = "idle";
+      g.settled = true;
+      g.layoutDirty = true;
+    };
+    later(4000, standUp);
 
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (grid !== g) return;
