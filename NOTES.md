@@ -303,3 +303,36 @@ symptom is not a diagnosis, and when one does two things, it will confirm
 whichever theory you already hold. What actually ended it was getting the
 platform's own error message off the device — one line of instrumentation,
 which should have come several rounds earlier than it did.
+
+### A fetch with no timeout is a latch
+
+Two people on other networks reported the app "gets dark and doesn't go
+anywhere". That is `drawCard` exactly: it adds the `dimmed` class and then
+awaits the entropy.
+
+`getCosmicBytes` cascades NIST beacon -> random.org -> local crypto, and
+every error is caught, so a source that REFUSES falls through properly.
+But `fetch` has no timeout, and a source that simply never ANSWERS — a
+captive portal, a filtering ISP, a blackholed route — never settles. The
+await never returns, the card stays dim, and because `newPage` had already
+set `drawing = true`, every later tap returned at its gate. One stalled
+request bricked the app until a reload.
+
+It worked here because beacon.nist.gov answers this machine in 0.45s.
+Nothing was wrong with the code's error handling; the case it missed was
+the absence of an error.
+
+Both fetches now race a 2500ms deadline (raced AND aborted, since without
+AbortController the fetch itself can still hang), and a host that times out
+is skipped for 60s so every draw on that network does not pay the timeout
+twice. The real calls are untouched: on a healthy network both beacon
+requests still happen per draw, which is the point of them.
+
+`newPage` also wraps the draw in try/catch now and clears the dim and the
+gate if anything throws. That is the same shape as the latched
+`shareBuilding` flag above: a piece of state that only ever gets cleared on
+the success path will eventually be left set, and the failure is always
+"the app does nothing and I can't tell why".
+
+Worth checking for elsewhere: every `await` on the network inside a path
+that has already raised a busy flag.

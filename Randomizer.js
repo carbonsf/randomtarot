@@ -281,6 +281,43 @@ function sleep(ms) {
 // 60 seconds. No key, CORS-enabled, free. https://beacon.nist.gov
 const NIST_BEACON_URL = "https://beacon.nist.gov/beacon/2.0/pulse/last";
 
+// The entropy sources are real network calls and stay that way — this only
+// stops an UNANSWERED one from freezing the app. A source that REFUSES
+// already falls through to the next one; a source that simply never
+// answers (a captive portal, a filtering ISP, a blackholed route) used to
+// hang forever, because fetch has no timeout. drawCard dims the card and
+// then awaits the draw, so the card went dark and stayed there — and with
+// `drawing` left true, every later tap returned at its gate. Reported by
+// two people on other networks as "it gets dark and doesn't go anywhere";
+// reproduced by making these hosts hang.
+const ENTROPY_TIMEOUT_MS = 2500;
+// And once a host has proved unanswerable, stop waiting on it for a while,
+// or every draw on that network pays the timeout twice over.
+const ENTROPY_COOLDOWN_MS = 60000;
+const entropyRetryAt = Object.create(null);
+
+function fetchWithDeadline(url) {
+  if (entropyRetryAt[url] && Date.now() < entropyRetryAt[url]) {
+    return Promise.reject(new Error("cooling down: " + url));
+  }
+  const ctrl = (typeof AbortController === "function") ? new AbortController() : null;
+  const opts = { cache: "no-store" };
+  if (ctrl) opts.signal = ctrl.signal;
+  let timer = null;
+  const deadline = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      entropyRetryAt[url] = Date.now() + ENTROPY_COOLDOWN_MS;
+      if (ctrl) { try { ctrl.abort(); } catch (_e) { /* ignore */ } }
+      reject(new Error("entropy timed out: " + url));
+    }, ENTROPY_TIMEOUT_MS);
+  });
+  // Raced, not just aborted: without AbortController the fetch itself can
+  // still hang, and the race guarantees this settles either way.
+  return Promise.race([fetch(url, opts), deadline])
+    .then((res) => { clearTimeout(timer); return res; },
+          (err) => { clearTimeout(timer); throw err; });
+}
+
 function hexToBytes(hex, count) {
   const out = new Uint8Array(count);
   for (let i = 0; i < count; i++) {
@@ -290,7 +327,7 @@ function hexToBytes(hex, count) {
 }
 
 async function fetchNISTBeacon() {
-  const res = await fetch(NIST_BEACON_URL, { cache: "no-store" });
+  const res = await fetchWithDeadline(NIST_BEACON_URL);
   if (!res.ok) throw new Error("NIST HTTP " + res.status);
   const json = await res.json();
   const pulse = json && json.pulse;
@@ -305,7 +342,7 @@ async function fetchNISTBeacon() {
 
 async function fetchRandomOrgBytes() {
   const url = "https://www.random.org/integers/?num=8&min=0&max=255&col=1&base=10&format=plain&rnd=new";
-  const res = await fetch(url, { cache: "no-store" });
+  const res = await fetchWithDeadline(url);
   if (!res.ok) throw new Error("random.org HTTP " + res.status);
   const nums = (await res.text()).trim().split(/\s+/).map((s) => parseInt(s, 10));
   if (nums.length !== 8 || nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
@@ -387,10 +424,18 @@ async function newPage(event) {
   if (drawing) return;
   drawing = true;
 
-  if (showingBack) {
-    await drawCard(imgEl, event);
-  } else {
-    await setDownToBack(imgEl);
+  // Whatever happens in there, the gate has to come back up. A throw used
+  // to latch `drawing` true, and from then on every tap returned at the
+  // check above — the app was finished until a reload.
+  try {
+    if (showingBack) {
+      await drawCard(imgEl, event);
+    } else {
+      await setDownToBack(imgEl);
+    }
+  } catch (_e) {
+    if (imgEl) imgEl.classList.remove("dimmed");
+    drawing = false;
   }
 }
 
