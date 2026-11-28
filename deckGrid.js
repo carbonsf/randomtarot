@@ -161,7 +161,7 @@
   -webkit-user-drag:none;pointer-events:none}
 #deck-grid .dg-backdrop{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;
   transition:opacity 640ms ${DEEP}}
-#deck-grid .dg-fly{position:absolute;inset:0;width:100%;height:100%;display:none;object-fit:contain;
+#deck-grid .dg-fly{position:absolute;inset:0;width:100%;height:100%;display:none;object-fit:contain;touch-action:none;
   transform-origin:50% 50%;pointer-events:none;will-change:transform}
 #deck-grid .dg-fly.dg-live{display:block}
 #deck-grid .dg-fly.dg-tappable{pointer-events:auto;cursor:pointer}
@@ -288,6 +288,7 @@ img.muted.dg-charging{animation:dgCharge 900ms ease-in-out infinite}
   function abandonGrid() {
     const g = grid;
     grid = null;
+    clearTileShare();
     if (g) {
       try { cancelAnimationFrame(g.raf); } catch (_e) { /* not started */ }
       try { (g.timers || []).forEach(clearTimeout); } catch (_e) { /* none */ }
@@ -527,6 +528,7 @@ img.muted.dg-charging{animation:dgCharge 900ms ease-in-out infinite}
     const rect = { l: r.left - rr.left, t: r.top - rr.top, w: r.width, h: r.height };
     g.mode = "open";
     g.openKey = key;
+    armTileShare(g, key);
     setFly(t.img.currentSrc || t.img.src, g.L.deck.aspect, rect, 0, CLEAR, "none");
     g.fly.classList.add("dg-live", "dg-tappable");
     g.fly.alt = t.btn.getAttribute("aria-label") || "";
@@ -547,6 +549,7 @@ img.muted.dg-charging{animation:dgCharge 900ms ease-in-out infinite}
     const g = grid;
     if (!g || g.mode !== "open") return;
     const key = g.openKey;
+    clearTileShare();
     g.mode = "closing";
     g.flyFull = false;
     g.fly.classList.remove("dg-tappable");
@@ -613,10 +616,51 @@ img.muted.dg-charging{animation:dgCharge 900ms ease-in-out infinite}
     });
   }
 
+  // --- Sharing the card you have lifted ---------------------------------
+  // While a card is lifted to full screen, the usual three-finger swipe and
+  // tap sends THAT card (up: its image, down: image plus meanings) instead
+  // of the drawn one. This only builds the two files and hands them to
+  // Randomizer.js through shareOverride; the gesture, the arming and the
+  // tap are its existing code, unchanged. Set back down, the override is
+  // withdrawn and sharing means the drawn card again.
+  let tileShareToken = 0;
+  function armTileShare(g, key) {
+    if (typeof buildShareFile !== "function" ||
+        typeof buildMeaningCompositeFile !== "function") return;
+    const token = ++tileShareToken;
+    const url = g.L.deck.face(key);
+    const o = {
+      up: null, down: null,
+      // A shared File is spent on iOS: build a fresh pair for the next one.
+      spent: () => {
+        if (token === tileShareToken && grid === g && g.openKey === key) armTileShare(g, key);
+      },
+    };
+    try { shareOverride = o; } catch (_e) { return; }   // no hook: leave sharing as it is
+    buildShareFile(url, false, key)
+      .then((f) => { if (token === tileShareToken) o.up = f; })
+      .catch(() => { /* the swipe simply has nothing to send */ });
+    // The composite is a large canvas and a PNG encode; keep it off the
+    // lift animation, as the card screen keeps it off the reveal.
+    const run = () => {
+      if (token !== tileShareToken) return;
+      buildMeaningCompositeFile(url, false, key)
+        .then((f) => { if (token === tileShareToken) o.down = f; })
+        .catch(() => { /* down falls back to the card image */ });
+    };
+    if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 1500 });
+    else setTimeout(run, 700);
+  }
+  function clearTileShare() {
+    tileShareToken++;
+    try { shareOverride = null; } catch (_e) { /* no hook */ }
+  }
+
   function destroyGrid() {
     const g = grid;
     if (!g) return;
     grid = null;
+    clearTileShare();
     cancelAnimationFrame(g.raf);
     g.timers.forEach(clearTimeout);
     gridHoldCancel(g);

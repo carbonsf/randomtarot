@@ -1181,7 +1181,7 @@ function threeFingerEnd(e) {
   }
 }
 
-async function buildShareFile(url, reversed) {
+async function buildShareFile(url, reversed, key) {
   const resp = await fetch(url);
   let blob = await resp.blob();
   let type = blob.type || "image/jpeg";
@@ -1192,7 +1192,7 @@ async function buildShareFile(url, reversed) {
     blob = r.blob; type = r.type;
   }
   const ext  = type === "image/png" ? "png" : "jpg";
-  const name = (currentCardName || "card") + (reversed ? "-reversed" : "") + "." + ext;
+  const name = (key || currentCardName || "card") + (reversed ? "-reversed" : "") + "." + ext;
   return new File([blob], name, { type });
 }
 
@@ -1274,7 +1274,22 @@ function loadImg(src) {
   });
 }
 
-function meaningHeadlines() {
+function meaningHeadlines(key) {
+  // Asked about a SPECIFIC card (one lifted out of the deck grid, which is
+  // not the drawn card): read that card's upright headlines from the
+  // active deck's data. Nothing rendered or drawn is relevant to it.
+  if (key) {
+    const data = deckModel().upright();
+    const actions = data && data[key];
+    if (!Array.isArray(actions)) return [];
+    return actions
+      .map((a) => {
+        const k = String(a.key || "").replace(/\.{4,}/g, " — ");
+        return ((a.lead ? a.lead + " " : "") + k).replace(/\s+/g, " ").trim();
+      })
+      .filter(Boolean)
+      .slice(0, 6);
+  }
   // Prefer what is actually rendered, so an open overlay always matches.
   const overlay = document.getElementById("info-overlay");
   const rendered = overlay
@@ -1316,10 +1331,10 @@ function wrapLines(ctx, text, maxW) {
   return out;
 }
 
-async function buildMeaningCompositeFile(url, reversed) {
-  const heads = meaningHeadlines();
+async function buildMeaningCompositeFile(url, reversed, key) {
+  const heads = meaningHeadlines(key);
   // Nothing to say -> share the plain card exactly as before.
-  if (!heads.length) return buildShareFile(url, reversed);
+  if (!heads.length) return buildShareFile(url, reversed, key);
 
   const im = await loadImg(url);
 
@@ -1411,7 +1426,7 @@ async function buildMeaningCompositeFile(url, reversed) {
 
   const blob = await new Promise((res) => c.toBlob(res, "image/png"));
   if (!blob) throw new Error("composite toBlob failed");
-  const name = (currentCardName || "card") + (reversed ? "-reversed" : "") + "-meaning.png";
+  const name = (key || currentCardName || "card") + (reversed ? "-reversed" : "") + "-meaning.png";
   return new File([blob], name, { type: "image/png" });
 }
 
@@ -1478,8 +1493,45 @@ document.addEventListener("click", function (e) {
   // Synchronous inside the click, so the activation is still ours. The
   // files are read NOW rather than when the swipe happened, so this always
   // sends whatever is current.
-  fireShare(kind === "down" ? meaningShareFile : undefined);
+  if (shareOverride) fireOverrideShare(shareOverride, kind);
+  else fireShare(kind === "down" ? meaningShareFile : undefined);
 }, true);
+
+// --- Sharing a card that is not the drawn one --------------------------
+// The deck grid lets you lift any of the 78 cards to full screen. While one
+// is lifted, deckGrid.js sets shareOverride to { up, down, spent }: the
+// lifted card's image, its image-plus-meanings composite, and a callback
+// to rebuild them once used (a shared File is single-use on iOS). The same
+// swipe-then-tap then sends THAT card. When nothing is lifted this is null
+// and everything above runs exactly as it always has — fireShare itself is
+// not touched.
+let shareOverride = null;
+
+function fireOverrideShare(o, kind) {
+  if (shareInFlight || !navigator.share) return;
+  // Down prefers the composite and settles for the card if it isn't built
+  // yet. It never falls back to the DRAWN card: sending a different card
+  // from the one on screen is worse than sending nothing.
+  let file = (kind === "down" && o.down) ? o.down : o.up;
+  if (!file) return;
+  if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+    if (file !== o.up && o.up && navigator.canShare({ files: [o.up] })) file = o.up;
+    else return;
+  }
+  shareInFlight = true;
+  shareWatchdog = setTimeout(clearShareInFlight, 8000);
+  let p;
+  try {
+    p = navigator.share({ files: [file] });
+  } catch (_e) { clearShareInFlight(); if (o.spent) o.spent(); return; }
+  if (o.spent) o.spent();
+  if (p && typeof p.finally === "function") {
+    p.catch(() => { /* user canceled / platform refused */ })
+     .finally(clearShareInFlight);
+  } else {
+    clearShareInFlight();
+  }
+}
 
 // Fire the native share sheet. Must be called synchronously from a touch
 // terminator so iOS still sees transient activation. Shares ONLY the
