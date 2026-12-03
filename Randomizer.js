@@ -512,6 +512,14 @@ async function drawCard(imgEl, event) {
     imgEl.classList.remove("dimmed");
     haptic(10); // a contemplative beat — the card has arrived
     showingBack = false;
+    // Tell the card log (dailyLog.js) a card was drawn. Guarded, and a
+    // no-op without that file: the log can never affect a draw. The deck is
+    // read from the picture's own path, so it is the deck actually drawn.
+    try {
+      if (typeof window.onTarotDraw === "function") {
+        window.onTarotDraw({ key: chosenKey, deck: String(chosenUrl).split("/")[0], reversed: !!reversal });
+      }
+    } catch (_e) { /* never let the log interfere with drawing */ }
 
     if (!reversal) {
       // Normal upright draw — release the input gate after the reveal.

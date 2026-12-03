@@ -362,3 +362,40 @@ happens when something fails. Every one was tested by injecting the fault.
 
 Not done, by choice: deadlines on the share builders' fetch and font
 waits, and ignoring deck gestures mid-draw (items 6 and 7 of the audit).
+
+### The card log (dailyLog.js) — tag PRE-LOG is the version before it
+
+Every card drawn, kept in localStorage on this device. Two views, switched by
+tapping ☉ (daily: one line per day) and ☿ (all: every pull, grouped by day,
+the daily marked). A day's daily is its first card unless another is held in
+the ALL view. Days split at local midnight, as it was at the draw.
+
+Built so it cannot touch what already works:
+- Its only link to the app is one guarded call in drawCard
+  (`window.onTarotDraw`), which also reads the deck from the drawn picture's
+  path. Without the file the call is a no-op.
+- On the card screen it listens passively (capture phase, never
+  preventDefault, never stopPropagation). The open stroke — two fingers,
+  lower-left to upper-right — is a straight diagonal slide with steady finger
+  spacing, which no existing gesture uses. Tested: zigzag, circle and pinch
+  all still work and never open it; the stroke changes neither deck nor zoom,
+  even when finger drift has already started a Thoth zoom preview (it
+  cancels that preview, then the card's own handler finds nothing to do).
+- The meanings are rendered by renderInfoOverlay into the log's own
+  container with mirrored CSS; the real #info-overlay is never touched, so
+  the grid's hold-on-meanings cannot fire from the log.
+- While open it sets an empty shareOverride, so the swipe-and-tap cannot
+  send the card hidden underneath; and it swallows the desktop deck keys so
+  the deck cannot change behind it.
+- Storage failures (private mode, quota) keep the log in memory for the
+  session; a stored log that will not parse is kept aside, not overwritten.
+- CARD_LOG_ENABLED = false, or removing its script tag, turns it off.
+
+REMOTE: not built. LogStore.load()/save() is the seam a sync backend would
+sit behind. The home-screen app is exempt from Safari's 7-day storage
+deletion, and any visit resets that clock, so a daily user is not at risk;
+the real case for remote storage is backup and multiple devices.
+
+Testing gotcha found here: leaving the grid with Escape arms its click
+swallow for up to 8 s (no finger-lift arrives to clear it), so a scripted
+click inside that window does nothing. Real touch never hits this.
