@@ -1339,6 +1339,52 @@ function wrapLines(ctx, text, maxW) {
   return out;
 }
 
+// Where each line of the shared reading sits: { text, dx, dy } offsets from
+// the text block's top-left, plus the block's height.
+//
+// When every headline fits on one line (the usual case) this is exactly the
+// layout the composite has always had: one line per headline, flush left,
+// evenly spaced. ONLY when a headline is too long and wraps does anything
+// change, and only for that headline: its break is balanced (no lone word
+// left dangling), its run-on lines hang indented under its first word, and
+// they sit closer to it than the next headline does, so the wrap reads as
+// one thought instead of an extra, misaligned headline. The meanings screen
+// does the same for its long lines (hanging indent).
+function layoutMeaningLines(ctx, heads, maxW, fontPx) {
+  const lineH = Math.round(fontPx * 1.3);
+  const wraps = heads.map((h) => wrapLines(ctx, h, maxW));
+
+  if (wraps.every((ls) => ls.length <= 1)) {
+    const lines = [];
+    for (const ls of wraps) for (const text of ls) {
+      lines.push({ text, dx: 0, dy: lines.length * lineH });
+    }
+    return { lines, blockH: lines.length * lineH };
+  }
+
+  const indent = Math.round(fontPx * 0.9);   // run-on lines hang under the first word
+  const innerH = Math.round(fontPx * 1.06);  // run-on leading, tighter than between headlines
+  const lines = [];
+  let y = 0;
+  heads.forEach((h, i) => {
+    let ls = wraps[i];
+    if (ls.length > 1) {
+      // Every line must fit at the indented width; then narrow the measure
+      // as far as it goes without adding a line, which evens the lines out.
+      const n = wrapLines(ctx, h, maxW - indent).length;
+      let w = maxW - indent;
+      while (w > fontPx * 2 && wrapLines(ctx, h, w - 4).length === n) w -= 4;
+      ls = wrapLines(ctx, h, w);
+    }
+    ls.forEach((text, j) => {
+      if (j > 0) y += innerH;
+      lines.push({ text, dx: j > 0 ? indent : 0, dy: y });
+    });
+    y += lineH;
+  });
+  return { lines, blockH: y };
+}
+
 async function buildMeaningCompositeFile(url, reversed, key) {
   const heads = meaningHeadlines(key);
   // Nothing to say -> share the plain card exactly as before.
@@ -1390,11 +1436,7 @@ async function buildMeaningCompositeFile(url, reversed, key) {
   const scratch = document.createElement("canvas").getContext("2d");
   scratch.font = fontSpec;
   const maxTextW = cardW * MEANING_TEXT_W;
-  const lines = [];
-  for (const h of heads) for (const l of wrapLines(scratch, h, maxTextW)) lines.push(l);
-
-  const lineH  = Math.round(fontPx * 1.3);
-  const blockH = lines.length * lineH;
+  const { lines, blockH } = layoutMeaningLines(scratch, heads, maxTextW, fontPx);
 
   const cardLeft = MEANING_PAD;
   const cardTop  = MEANING_PAD;
@@ -1416,19 +1458,20 @@ async function buildMeaningCompositeFile(url, reversed, key) {
   ctx.textBaseline = "alphabetic";
   ctx.lineJoin = "round";
   ctx.miterLimit = 2;
-  lines.forEach((line, i) => {
-    const y = textTop + i * lineH + fontPx;
+  lines.forEach(({ text: line, dx, dy }) => {
+    const x = textLeft + dx;
+    const y = textTop + dy + fontPx;
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.85)";
     ctx.shadowBlur  = Math.round(fontPx * 0.5);
     ctx.lineWidth   = Math.round(fontPx * 0.20);
     ctx.strokeStyle = "rgba(0,0,0,0.72)";
-    ctx.strokeText(line, textLeft, y);   // soft dark glow + halo
+    ctx.strokeText(line, x, y);   // soft dark glow + halo
     ctx.shadowBlur  = 0;
     ctx.lineWidth   = Math.round(fontPx * 0.11);
-    ctx.strokeText(line, textLeft, y);   // crisp dark edge
+    ctx.strokeText(line, x, y);   // crisp dark edge
     ctx.fillStyle   = "#f7f3e9";
-    ctx.fillText(line, textLeft, y);     // warm-white face
+    ctx.fillText(line, x, y);     // warm-white face
     ctx.restore();
   });
 
